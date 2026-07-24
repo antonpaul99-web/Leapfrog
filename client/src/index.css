@@ -1,0 +1,36 @@
+:root {
+  color-scheme: dark;
+  --bg: #14161c;
+  --panel: #1d2028;
+  --border: #333846;
+  --text: #e8e9ed;
+  --text-dim: #9297a6;
+  --accent: #5ec2a6;
+  --danger: #e2645a;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  font: inherit;
+}
+
+input {
+  font: inherit;
+}
