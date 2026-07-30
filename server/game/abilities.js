@@ -67,7 +67,9 @@ export const ABILITIES = {
   steal: {
     id: 'steal',
     name: 'Pickpocket',
-    tier: 3,
+    // Was ★3. Measures at the baseline win rate with zero relative gain —
+    // card economy is worth something, but not premium-rarity something.
+    tier: 2,
     reaction: false,
     needsTarget: true,
     resolve(state, playerId, targetId) {
@@ -89,7 +91,9 @@ export const ABILITIES = {
   block: {
     id: 'block',
     name: 'Roadblock',
-    tier: 3,
+    // Was ★3. Played well (only when a chaser is actually in range) it lands
+    // at the baseline win rate — a fair denial card, but not a rare one.
+    tier: 2,
     reaction: false,
     needsTarget: false,
     resolve(state, playerId) {
@@ -106,7 +110,9 @@ export const ABILITIES = {
   push: {
     id: 'push',
     name: 'Shove',
-    tier: 2,
+    // Was ★2, but measures identically to Hop and Second Thoughts (relative
+    // gain 1.0), both of which are ★1.
+    tier: 1,
     reaction: false,
     needsTarget: false, // only needed when payload.mode === 'back'
     resolve(state, playerId, targetId, payload) {
@@ -128,7 +134,10 @@ export const ABILITIES = {
   gamble: {
     id: 'gamble',
     name: 'Gamble',
-    tier: 2,
+    // Was ★2. Even with the threshold corrected to break even, this is a
+    // variance tool rather than a value one — you play it to change the shape
+    // of the race, not to gain ground. That belongs at common rarity.
+    tier: 1,
     reaction: false,
     needsTarget: false,
     resolve(state, playerId) {

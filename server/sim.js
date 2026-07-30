@@ -1,6 +1,6 @@
 import { createInitialState, reducer } from './game/engine.js';
 import { ABILITIES, ABILITY_IDS } from './game/abilities.js';
-import { IMMUNITY_ZONE_START } from './game/config.js';
+import { IMMUNITY_ZONE_START, BOARD_COLS, GAMBLE_THRESHOLD } from './game/config.js';
 
 // --- CLI args ---------------------------------------------------------
 
@@ -14,7 +14,6 @@ function parseArgs(argv) {
 }
 
 const { games: GAME_COUNT, players: PLAYER_COUNT } = parseArgs(process.argv.slice(2));
-const GAMBLE_CHANCE = 0.5;
 const MAX_TURNS_PER_GAME = 20000; // safety valve against an unforeseen infinite loop
 
 // --- Bot policy ---------------------------------------------------------
@@ -47,10 +46,24 @@ function decide(abilityId, state, playerId) {
   switch (abilityId) {
     case 'double':
       return {};
-    case 'gamble':
-      return Math.random() < GAMBLE_CHANCE ? {} : null;
-    case 'block':
-      return {};
+    case 'gamble': {
+      // Gamble is a desperation card: swapping a +3.5 average roll for a ±row
+      // coin flip is only worth it when variance is what you need. Playing it
+      // on a coin flip regardless of standing (as this bot used to) measures
+      // the misuse, not the card.
+      const leader = leaderOf(state.players);
+      const behindBy = leader.position - player.position;
+      return behindBy > BOARD_COLS ? {} : null;
+    }
+    case 'block': {
+      // A Roadblock only does anything if someone is close enough behind to
+      // actually run into it before it expires — dropping one with the field
+      // far back, or already past, is a wasted card.
+      const chasers = state.players.filter(
+        (p) => p.id !== playerId && !p.finished && p.position < player.position && player.position - p.position <= 6
+      );
+      return chasers.length > 0 ? {} : null;
+    }
     case 'hop':
       return {};
     case 'push': {
@@ -78,15 +91,73 @@ function decide(abilityId, state, playerId) {
   }
 }
 
+// --- Impact metrics ------------------------------------------------------
+//
+// Two metrics, because neither alone can rank the whole catalogue:
+//
+// `relGain` — relative advancement, in spaces, from the point of view of the
+//   player who PLAYED the card: `selfDelta - mean(rivalDeltas)`. This is the
+//   right shape for a race. Raw |swing| (the old metric) rewarded variance
+//   over progress: it scored Gamble highly for moving a pawn 10 spaces
+//   without noticing that half those moves are backwards. relGain also
+//   correctly ranks Swap above Cut Down — Swap advances *you*, Cut Down only
+//   demotes someone else, and only self-advancement crosses the finish line.
+//
+//   Some effects only materialise later (Double/Gamble alter the pending
+//   move; Second Thoughts alters a die already rolled). For those we compute
+//   the MARGINAL delta analytically — what the card added over not playing
+//   it — rather than snapshotting positions, which would otherwise credit the
+//   card with the ordinary roll that was going to happen anyway.
+//
+// `winLift` — win rate of players who played the card, against the 1/N
+//   baseline. This is the only handle on Pickpocket, Roadblock and Second
+//   Thoughts, whose whole value is card economy or denial and which are
+//   therefore invisible to any position-based measure.
+
+function positionsById(state) {
+  return Object.fromEntries(state.players.map((p) => [p.id, p.position]));
+}
+
+// relGain from a map of per-player position deltas.
+function relGainFromDeltas(deltas, actorId) {
+  const rivalIds = Object.keys(deltas).filter((id) => id !== actorId);
+  const self = deltas[actorId] ?? 0;
+  if (rivalIds.length === 0) return self;
+  const rivalMean = rivalIds.reduce((sum, id) => sum + (deltas[id] ?? 0), 0) / rivalIds.length;
+  return self - rivalMean;
+}
+
+function deltasBetween(before, after) {
+  const deltas = {};
+  for (const id of Object.keys(before)) deltas[id] = after[id] - before[id];
+  return deltas;
+}
+
+// A delta map where exactly one player moved — used for the marginal effects.
+function singleDelta(state, playerId, amount) {
+  const deltas = Object.fromEntries(state.players.map((p) => [p.id, 0]));
+  deltas[playerId] = amount;
+  return deltas;
+}
+
 // --- Stats -------------------------------------------------------------
 // Drawn/played counts come straight from the engine's own state.abilityDraws
 // / state.abilitiesPlayed logs (authoritative), scanned once per finished
-// game. Only space-swing needs external before/after position snapshots,
-// since the engine doesn't track that itself.
+// game.
 
 function newStats(playerCount) {
   const perAbility = {};
-  for (const id of ABILITY_IDS) perAbility[id] = { drawn: 0, played: 0, swingTotal: 0, swingSamples: 0 };
+  for (const id of ABILITY_IDS) {
+    perAbility[id] = {
+      drawn: 0,
+      played: 0,
+      heldAtEnd: 0, // still in hand when the game ended — not the same as "unplayable"
+      relGainTotal: 0,
+      relGainSamples: 0,
+      playedGames: 0, // player-games in which this card was played
+      playedWins: 0,
+    };
+  }
   return {
     gamesPlayed: 0,
     totalTurns: 0,
@@ -95,27 +166,30 @@ function newStats(playerCount) {
   };
 }
 
-function snapshotPositions(state) {
-  return state.players.map((p) => p.position);
-}
-
-function swingBetween(before, after) {
-  let total = 0;
-  for (let i = 0; i < before.length; i++) total += Math.abs(after[i] - before[i]);
-  return total;
-}
-
-function tryPlayAbility(state, playerId, abilityId, targetId, payload, swingLog) {
-  const before = snapshotPositions(state);
+function tryPlayAbility(state, playerId, abilityId, targetId, payload, impactLog) {
+  const before = positionsById(state);
   let next;
   try {
     next = reducer(state, { type: 'PLAY_ABILITY', playerId, abilityId, targetId, payload });
   } catch {
     return state; // bot's heuristic occasionally guesses an illegal play; just skip it
   }
-  if (abilityId !== 'double' && abilityId !== 'gamble') {
-    swingLog.push([abilityId, swingBetween(before, snapshotPositions(next))]);
+
+  // Double, Gamble and Second Thoughts have no immediate positional effect —
+  // they change the pending move instead, and are measured marginally at
+  // resolve time (Double/Gamble) or from the die delta (Second Thoughts).
+  if (abilityId === 'double' || abilityId === 'gamble') return next;
+
+  if (abilityId === 'reroll') {
+    // The reroll lands on whoever is currently rolling; its marginal worth is
+    // the change in the die they will actually move on.
+    const rollerId = next.players[next.turnIndex].id;
+    const diceDelta = next.turn.dice - state.turn.dice;
+    impactLog.push([abilityId, relGainFromDeltas(singleDelta(next, rollerId, diceDelta), playerId)]);
+    return next;
   }
+
+  impactLog.push([abilityId, relGainFromDeltas(deltasBetween(before, positionsById(next)), playerId)]);
   return next;
 }
 
@@ -124,7 +198,7 @@ function tryPlayAbility(state, playerId, abilityId, targetId, payload, swingLog)
 function simulateGame(playerCount, stats) {
   const players = Array.from({ length: playerCount }, (_, i) => ({ id: `p${i}`, name: `Bot${i}` }));
   let state = createInitialState(players);
-  const swingLog = []; // [abilityId, swing] pairs, tallied into stats at the end
+  const impactLog = []; // [abilityId, relGain] pairs, tallied into stats at the end
 
   let turns = 0;
   while (state.phase === 'playing' && turns < MAX_TURNS_PER_GAME) {
@@ -139,7 +213,7 @@ function simulateGame(playerCount, stats) {
       if (!current.hand.includes(abilityId)) continue;
       const decision = decide(abilityId, state, activeId);
       if (decision) {
-        state = tryPlayAbility(state, activeId, abilityId, decision.targetId, decision.payload, swingLog);
+        state = tryPlayAbility(state, activeId, abilityId, decision.targetId, decision.payload, impactLog);
       }
     }
 
@@ -149,19 +223,26 @@ function simulateGame(playerCount, stats) {
     // opponent holding Second Thoughts may reroll a suspiciously good one.
     const roller = state.players.find((p) => p.id === activeId);
     if (roller.hand.includes('reroll') && state.turn.dice <= 2) {
-      state = tryPlayAbility(state, activeId, 'reroll', activeId, undefined, swingLog);
+      state = tryPlayAbility(state, activeId, 'reroll', activeId, undefined, impactLog);
     } else if (state.turn.dice >= 5) {
       const spoiler = state.players.find((p) => p.id !== activeId && p.hand.includes('reroll'));
-      if (spoiler) state = tryPlayAbility(state, spoiler.id, 'reroll', activeId, undefined, swingLog);
+      if (spoiler) state = tryPlayAbility(state, spoiler.id, 'reroll', activeId, undefined, impactLog);
     }
 
-    const doubleOrGamble = state.turn.doubleActive ? 'double' : state.turn.gambling ? 'gamble' : null;
-    const beforeResolvePositions = snapshotPositions(state);
+    // Marginal worth of Double/Gamble: what the card added over the plain move
+    // that would have happened anyway (+dice for Double; the fixed ±row swing
+    // minus the forgone roll for Gamble).
+    const dice = state.turn.dice;
+    const marginal = state.turn.doubleActive
+      ? ['double', dice]
+      : state.turn.gambling
+        ? ['gamble', (dice >= GAMBLE_THRESHOLD ? BOARD_COLS : -BOARD_COLS) - dice]
+        : null;
 
     state = reducer(state, { type: 'RESOLVE_TURN', playerId: activeId });
 
-    if (doubleOrGamble) {
-      swingLog.push([doubleOrGamble, swingBetween(beforeResolvePositions, snapshotPositions(state))]);
+    if (marginal) {
+      impactLog.push([marginal[0], relGainFromDeltas(singleDelta(state, activeId, marginal[1]), activeId)]);
     }
 
     for (const p of state.players) {
@@ -185,9 +266,28 @@ function simulateGame(playerCount, stats) {
 
   for (const { abilityId } of state.abilityDraws) stats.perAbility[abilityId].drawn++;
   for (const { abilityId } of state.abilitiesPlayed) stats.perAbility[abilityId].played++;
-  for (const [abilityId, swing] of swingLog) {
-    stats.perAbility[abilityId].swingTotal += swing;
-    stats.perAbility[abilityId].swingSamples++;
+  for (const [abilityId, relGain] of impactLog) {
+    stats.perAbility[abilityId].relGainTotal += relGain;
+    stats.perAbility[abilityId].relGainSamples++;
+  }
+
+  // Cards still in hand at the buzzer. The old "never played" figure lumped
+  // these in with genuinely unplayable draws, which is why every ability
+  // showed a near-identical ~14%.
+  for (const p of state.players) {
+    for (const abilityId of p.hand) stats.perAbility[abilityId].heldAtEnd++;
+  }
+
+  // Win-rate lift: did playing this card correlate with winning?
+  for (const p of state.players) {
+    const won = p.finishRank === 1;
+    const playedHere = new Set(
+      state.abilitiesPlayed.filter((a) => a.playerId === p.id).map((a) => a.abilityId)
+    );
+    for (const abilityId of playedHere) {
+      stats.perAbility[abilityId].playedGames++;
+      if (won) stats.perAbility[abilityId].playedWins++;
+    }
   }
 }
 
@@ -206,30 +306,46 @@ console.log(`Leapfrog Balance Simulator`);
 console.log(`Players per game: ${PLAYER_COUNT}`);
 console.log(`Games simulated: ${stats.gamesPlayed}\n`);
 
-console.log(`Average game length: ${(stats.totalTurns / stats.gamesPlayed).toFixed(1)} turns\n`);
+console.log(`Average game length: ${(stats.totalTurns / stats.gamesPlayed).toFixed(1)} turns`);
+console.log(`Average turns per player: ${(stats.totalTurns / stats.gamesPlayed / PLAYER_COUNT).toFixed(1)}\n`);
 
 console.log('Win rate by starting position (seat order = turn order):');
 stats.winsBySeat.forEach((wins, i) => {
   console.log(`  Seat ${i + 1}: ${((wins / stats.gamesPlayed) * 100).toFixed(1)}%`);
 });
 
-console.log('\nAbility performance (draw weight = 6 - tier, higher tier = rarer):');
-console.log('  Ability           Tier  Drawn  Played  Play%   Avg Swing');
-for (const id of [...ABILITY_IDS].sort((a, b) => ABILITIES[b].tier - ABILITIES[a].tier)) {
+const baselineWinPct = 100 / PLAYER_COUNT;
+
+function avgRelGain(s) {
+  return s.relGainSamples > 0 ? s.relGainTotal / s.relGainSamples : 0;
+}
+
+// Power ranking: sorted by measured impact, so tier inversions are obvious at
+// a glance rather than needing to be eyeballed against the tier column.
+console.log(`\nPower ranking — sorted by relative gain (baseline win rate ${baselineWinPct.toFixed(1)}%):`);
+console.log('  Ability           Tier  Drawn  Played  Play%   RelGain  Win%   Lift');
+const ranked = [...ABILITY_IDS].sort(
+  (a, b) => avgRelGain(stats.perAbility[b]) - avgRelGain(stats.perAbility[a])
+);
+for (const id of ranked) {
   const a = ABILITIES[id];
   const s = stats.perAbility[id];
   const playPct = s.drawn > 0 ? ((s.played / s.drawn) * 100).toFixed(1) : '0.0';
-  const avgSwing = s.swingSamples > 0 ? (s.swingTotal / s.swingSamples).toFixed(1) : 'n/a';
+  const rel = s.relGainSamples > 0 ? avgRelGain(s).toFixed(1) : 'n/a';
+  const winPct = s.playedGames > 0 ? (s.playedWins / s.playedGames) * 100 : null;
+  const winStr = winPct === null ? 'n/a' : winPct.toFixed(1);
+  const liftStr = winPct === null ? 'n/a' : `${winPct - baselineWinPct >= 0 ? '+' : ''}${(winPct - baselineWinPct).toFixed(1)}`;
   console.log(
-    `  ${a.name.padEnd(17)} ★${a.tier}   ${String(s.drawn).padEnd(6)} ${String(s.played).padEnd(7)} ${playPct.padEnd(7)} ${avgSwing}`
+    `  ${a.name.padEnd(17)} ★${a.tier}   ${String(s.drawn).padEnd(6)} ${String(s.played).padEnd(7)} ${playPct.padEnd(7)} ${rel.padEnd(8)} ${winStr.padEnd(6)} ${liftStr}`
   );
 }
 
-console.log('\nNever played (drawn but never successfully played):');
+console.log('\nDead draws (drawn but never played, excluding cards still in hand at the buzzer):');
 for (const id of ABILITY_IDS) {
   const s = stats.perAbility[id];
-  const neverPlayed = s.drawn - s.played;
-  if (s.drawn > 0) {
-    console.log(`  ${ABILITIES[id].name}: ${neverPlayed} of ${s.drawn} draws (${((neverPlayed / s.drawn) * 100).toFixed(1)}%)`);
-  }
+  if (s.drawn === 0) continue;
+  const unplayable = Math.max(0, s.drawn - s.played - s.heldAtEnd);
+  console.log(
+    `  ${ABILITIES[id].name.padEnd(17)} ${String(unplayable).padStart(4)} of ${String(s.drawn).padEnd(5)} (${((unplayable / s.drawn) * 100).toFixed(1)}%)   [${s.heldAtEnd} still in hand at end]`
+  );
 }

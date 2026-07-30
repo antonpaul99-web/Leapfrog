@@ -1,4 +1,4 @@
-import { HAND_SIZE, CHECKPOINTS, BOARD_COLS } from './config.js';
+import { HAND_SIZE, CHECKPOINTS, BOARD_COLS, GAMBLE_THRESHOLD } from './config.js';
 import { rollDie, pushLog, applyMovement } from './helpers.js';
 import { ABILITIES, drawWeightedAbility } from './abilities.js';
 
@@ -113,8 +113,9 @@ function handleResolveTurn(state, action) {
   const oldPosition = player.position;
   let delta;
   if (state.turn.gambling) {
-    delta = state.turn.dice >= 4 ? BOARD_COLS : -BOARD_COLS;
-    pushLog(state, `${player.name}'s gamble ${state.turn.dice >= 4 ? 'pays off' : 'backfires'} (rolled ${state.turn.dice})`);
+    const paysOff = state.turn.dice >= GAMBLE_THRESHOLD;
+    delta = paysOff ? BOARD_COLS : -BOARD_COLS;
+    pushLog(state, `${player.name}'s gamble ${paysOff ? 'pays off' : 'backfires'} (rolled ${state.turn.dice})`);
   } else {
     delta = state.turn.doubleActive ? state.turn.dice * 2 : state.turn.dice;
   }
