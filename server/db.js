@@ -1,9 +1,18 @@
 import Database from 'better-sqlite3';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const db = new Database(path.join(__dirname, 'data', 'leapfrog.db'));
+
+// data/ holds only gitignored .db files, so git — which cannot track an empty
+// directory — leaves it out of a fresh clone entirely. SQLite will not create a
+// missing parent directory, so without this the very first open on a clean
+// checkout (a hosted deploy, a new machine, CI) dies with SQLITE_CANTOPEN.
+const dataDir = path.join(__dirname, 'data');
+fs.mkdirSync(dataDir, { recursive: true });
+
+const db = new Database(path.join(dataDir, 'leapfrog.db'));
 
 db.pragma('journal_mode = WAL');
 
