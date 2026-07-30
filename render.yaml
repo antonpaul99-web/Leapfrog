@@ -3,7 +3,11 @@ services:
     name: leapfrog
     runtime: node
     plan: free
-    buildCommand: cd client && npm install && npm run build && cd ../server && npm install
+    # --include=dev is required: NODE_ENV=production below applies to the build
+    # too, and vite lives in the client's devDependencies, so a plain
+    # `npm install` here skips it and the build dies with "vite: not found".
+    # The server's runtime deps are all real dependencies, so it omits dev.
+    buildCommand: cd client && npm install --include=dev && npm run build && cd ../server && npm install --omit=dev
     startCommand: cd server && npm start
     healthCheckPath: /health
     envVars:
