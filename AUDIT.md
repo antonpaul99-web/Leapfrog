@@ -9,7 +9,7 @@ reading alone.
 - Installed both workspaces, ran `npm run lint`, `npm run build`, and `npm run sim`.
 - Drove the pure reducer (`server/game/engine.js`) directly with scripted actions.
 - Drove the real server over live socket.io connections for anything protocol-level.
-- Ran 40,000 additional simulated games to test the README's balance claims.
+- Ran 60,000 additional simulated games to test the README's balance claims.
 
 Build, lint, and the simulator all pass cleanly. `npm audit` reports 0 vulnerabilities on the
 server, 2 on the client (both build-time only, see L10).
@@ -289,16 +289,18 @@ spaces-gained-by-self — they are different statistics.
 The README states seat order is fair, with *"win rates within noise of 1/N at every player
 count"*. That holds at 4 players but not at 2.
 
-| Players | Games | Seat 1 | Result |
+| Players | Games | Win rate by seat | Result |
 |---|---|---|---|
-| 2 | 20,000 | 51.7% | — |
-| 2 | 20,000 (replication) | 51.3% | — |
-| 2 | 40,000 pooled | **51.50%** | z = 6.00, p ≈ 3.3 × 10⁻¹¹ |
+| 2 | 20,000 | 51.7 / 48.3% | — |
+| 2 | 20,000 (replication) | 51.3 / 48.7% | — |
+| 2 | 40,000 pooled | **51.50%** seat 1 | z = 6.00, p ≈ 3.3 × 10⁻¹¹ |
 | 4 | 20,000 | 25.3 / 25.4 / 24.8 / 24.5% | max 1.6σ — within noise |
+| 6 | 20,000 | 16.2 / 16.7 / 16.8 / 16.8 / 16.4 / 17.2% | χ²(5) = 8.78 vs 11.07 — within noise |
 
 This is structural rather than a defect: in a pure race where everyone eventually finishes, moving
-first is worth something, and the effect dilutes as the field grows. The claim just needs the
-2-player caveat.
+first is worth something, and the effect dilutes as the field grows. It is gone by 4 players, and
+at 6 players seat 1 is in fact the *lowest* of the six — consistent with no residual advantage at
+all. The claim just needs the 2-player caveat.
 
 Separately, Gamble measures at a 17.2% win rate against a 25% baseline (−7.8 lift) at 4 players.
 The README already notes win lift is confounded by the catch-up rule and the simulator only plays
